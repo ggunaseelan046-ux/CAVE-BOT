@@ -1,0 +1,214 @@
+#include "esp_camera.h"
+#include <WiFi.h>
+#include "esp_http_server.h"
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+
+/* ===== AI THINKER PINS ===== */
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+#define FLASH_GPIO        4
+
+/* ===== WIFI ===== */
+const char* ssid = "Siva's Phone";
+const char* password = "1234ABCD";
+
+/* ===== PHOTO BUFFER ===== */
+#define MAX_PHOTOS 6
+uint8_t* photoBuf[MAX_PHOTOS];
+size_t photoLen[MAX_PHOTOS];
+int photoCount = 0;
+
+/* ===== FLASH MODE ===== */
+enum FlashMode { FLASH_AUTO, FLASH_ON, FLASH_OFF };
+FlashMode flashMode = FLASH_AUTO;
+
+/* ===== BRIGHTNESS CHECK (AI-LITE) ===== */
+bool isDark(camera_fb_t *fb) {
+  long sum = 0;
+  for (int i = 0; i < fb->len; i += 60) sum += fb->buf[i];
+  int avg = sum / (fb->len / 60);
+  return avg < 60;
+}
+
+/* ===== CAMERA MODES ===== */
+void dayMode() {
+  sensor_t *s = esp_camera_sensor_get();
+  s->set_gainceiling(s, GAINCEILING_2X);
+  s->set_brightness(s, 1);
+}
+
+void nightMode() {
+  sensor_t *s = esp_camera_sensor_get();
+  s->set_gainceiling(s, GAINCEILING_16X);
+  s->set_brightness(s, 2);
+}
+
+/* ===== CAPTURE PHOTO ===== */
+void capturePhoto() {
+
+  bool flashOn = false;
+
+  camera_fb_t *test = esp_camera_fb_get();
+  if (!test) return;
+
+  bool dark = isDark(test);
+  esp_camera_fb_return(test);
+
+  if (flashMode == FLASH_ON) flashOn = true;
+  else if (flashMode == FLASH_OFF) flashOn = false;
+  else flashOn = dark;
+
+  digitalWrite(FLASH_GPIO, flashOn ? HIGH : LOW);
+  if (flashOn) nightMode(); else dayMode();
+  delay(120);
+
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) return;
+
+  if (photoCount == MAX_PHOTOS) {
+    free(photoBuf[MAX_PHOTOS - 1]);
+    for (int i = MAX_PHOTOS - 1; i > 0; i--) {
+      photoBuf[i] = photoBuf[i - 1];
+      photoLen[i] = photoLen[i - 1];
+    }
+    photoCount--;
+  }
+
+  for (int i = photoCount; i > 0; i--) {
+    photoBuf[i] = photoBuf[i - 1];
+    photoLen[i] = photoLen[i - 1];
+  }
+
+  photoBuf[0] = (uint8_t*)ps_malloc(fb->len);
+  memcpy(photoBuf[0], fb->buf, fb->len);
+  photoLen[0] = fb->len;
+  photoCount++;
+
+  esp_camera_fb_return(fb);
+}
+
+/* ===== PHOTO HANDLER ===== */
+static esp_err_t photo_handler(httpd_req_t *req) {
+  int id = atoi(req->uri + 10);
+  if (id < 0 || id >= photoCount) {
+    httpd_resp_send_404(req);
+    return ESP_FAIL;
+  }
+  httpd_resp_set_type(req, "image/jpeg");
+  httpd_resp_send(req, (const char*)photoBuf[id], photoLen[id]);
+  return ESP_OK;
+}
+
+/* ===== FLASH CONTROL ===== */
+static esp_err_t flash_handler(httpd_req_t *req) {
+  if (strstr(req->uri, "on")) flashMode = FLASH_ON;
+  else if (strstr(req->uri, "off")) flashMode = FLASH_OFF;
+  else flashMode = FLASH_AUTO;
+
+  httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+  return ESP_OK;
+}
+
+/* ===== WEB PAGE ===== */
+static esp_err_t root_handler(httpd_req_t *req) {
+  const char* html =
+    "<html><body style='background:#111;color:white;font-family:sans-serif'>"
+    "<h2 align=center>ESP32-CAM AI GRID</h2>"
+    "<div align=center>"
+    "<button onclick=\"fetch('/flash?mode=auto')\">AUTO</button>"
+    "<button onclick=\"fetch('/flash?mode=on')\">FLASH ON</button>"
+    "<button onclick=\"fetch('/flash?mode=off')\">FLASH OFF</button>"
+    "</div><br>"
+    "<div id='g' style='display:grid;grid-template-columns:repeat(3,1fr);gap:6px'></div>"
+    "<script>"
+    "setInterval(()=>{"
+    "g.innerHTML='';"
+    "for(let i=0;i<6;i++){"
+    "let img=new Image();"
+    "img.src='/photo?id='+i+'&'+Date.now();"
+    "img.style.width='100%';"
+    "g.appendChild(img);"
+    "}},2000);"
+    "</script></body></html>";
+
+  httpd_resp_send(req, html, HTTPD_RESP_USE_STRLEN);
+  return ESP_OK;
+}
+
+/* ===== SERVER ===== */
+void startCameraServer() {
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  httpd_handle_t server = NULL;
+  httpd_start(&server, &config);
+
+  httpd_uri_t root = {"/", HTTP_GET, root_handler, NULL};
+  httpd_uri_t photo = {"/photo", HTTP_GET, photo_handler, NULL};
+  httpd_uri_t flash = {"/flash", HTTP_GET, flash_handler, NULL};
+
+  httpd_register_uri_handler(server, &root);
+  httpd_register_uri_handler(server, &photo);
+  httpd_register_uri_handler(server, &flash);
+}
+
+/* ===== SETUP ===== */
+void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+  Serial.begin(115200);
+
+  pinMode(FLASH_GPIO, OUTPUT);
+  digitalWrite(FLASH_GPIO, LOW);
+
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size = FRAMESIZE_CIF;
+  config.jpeg_quality = 7;
+  config.fb_count = 1;
+
+  if (esp_camera_init(&config) != ESP_OK) return;
+
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) delay(500);
+
+  Serial.println(WiFi.localIP());
+  startCameraServer();
+}
+
+/* ===== LOOP ===== */
+void loop() {
+  capturePhoto();
+  delay(2500);
+}

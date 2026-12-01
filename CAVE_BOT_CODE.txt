@@ -1,0 +1,188 @@
+/************** PINS **************/
+// BACK TB6612
+#define B_PWMA 18
+#define B_AIN1 19
+#define B_AIN2 21
+#define B_PWMB 23
+#define B_BIN1 22
+#define B_BIN2 5
+
+// FRONT DRV8833
+#define F_L1 25
+#define F_L2 26
+#define F_R1 27
+#define F_R2 14
+
+#define STBY 33
+
+// ULTRASONIC
+#define TRIG_PIN 13
+#define ECHO_PIN 34
+
+// SERVO
+#define SERVO_PIN 32
+
+/************** SETTINGS **************/
+#define SPEED 200
+#define OBSTACLE_LIMIT 30
+
+/************** SERVO PWM **************/
+#define SERVO_FREQ 50
+#define SERVO_RES 16
+#define SERVO_MIN 3300
+#define SERVO_MAX 6500
+
+/************** SETUP **************/
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(STBY, OUTPUT);
+  digitalWrite(STBY, HIGH);
+
+  pinMode(B_AIN1, OUTPUT);
+  pinMode(B_AIN2, OUTPUT);
+  pinMode(B_BIN1, OUTPUT);
+  pinMode(B_BIN2, OUTPUT);
+
+  pinMode(F_L1, OUTPUT);
+  pinMode(F_L2, OUTPUT);
+  pinMode(F_R1, OUTPUT);
+  pinMode(F_R2, OUTPUT);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  ledcAttach(B_PWMA, 1000, 8);
+  ledcAttach(B_PWMB, 1000, 8);
+
+  // SERVO
+  ledcAttach(SERVO_PIN, SERVO_FREQ, SERVO_RES);
+}
+
+/************** MOTOR FUNCTIONS **************/
+void moveForward() {
+
+  digitalWrite(B_AIN1, HIGH);
+  digitalWrite(B_AIN2, LOW);
+  digitalWrite(B_BIN1, HIGH);
+  digitalWrite(B_BIN2, LOW);
+
+  ledcWrite(B_PWMA, SPEED);
+  ledcWrite(B_PWMB, SPEED);
+
+  digitalWrite(F_L1, HIGH);
+  digitalWrite(F_L2, LOW);
+  digitalWrite(F_R1, HIGH);
+  digitalWrite(F_R2, LOW);
+}
+
+void stopMotors() {
+
+  ledcWrite(B_PWMA, 0);
+  ledcWrite(B_PWMB, 0);
+
+  digitalWrite(F_L1, LOW);
+  digitalWrite(F_L2, LOW);
+  digitalWrite(F_R1, LOW);
+  digitalWrite(F_R2, LOW);
+}
+
+void turnRight() {
+
+  digitalWrite(B_AIN1, HIGH);
+  digitalWrite(B_AIN2, LOW);
+  digitalWrite(F_L1, HIGH);
+  digitalWrite(F_L2, LOW);
+
+  digitalWrite(B_BIN1, LOW);
+  digitalWrite(B_BIN2, HIGH);
+  digitalWrite(F_R1, LOW);
+  digitalWrite(F_R2, HIGH);
+
+  ledcWrite(B_PWMA, SPEED);
+  ledcWrite(B_PWMB, SPEED);
+
+  delay(550);   // bigger turn
+}
+
+void turnLeft() {
+
+  digitalWrite(B_AIN1, LOW);
+  digitalWrite(B_AIN2, HIGH);
+  digitalWrite(F_L1, LOW);
+  digitalWrite(F_L2, HIGH);
+
+  digitalWrite(B_BIN1, HIGH);
+  digitalWrite(B_BIN2, LOW);
+  digitalWrite(F_R1, HIGH);
+  digitalWrite(F_R2, LOW);
+
+  ledcWrite(B_PWMA, SPEED);
+  ledcWrite(B_PWMB, SPEED);
+
+  delay(550);
+}
+
+/************** ULTRASONIC **************/
+long getDistance() {
+
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+
+  long duration = pulseIn(ECHO_PIN, HIGH, 30000);
+
+  if (duration == 0) return -1;
+
+  return duration * 0.034 / 2;
+}
+
+/************** SERVO SCAN **************/
+long scanAt(int angle) {
+
+  int duty = map(angle, 0, 180, SERVO_MIN, SERVO_MAX);
+  ledcWrite(SERVO_PIN, duty);
+
+  delay(220);
+  return getDistance();
+}
+
+/************** LOOP **************/
+void loop() {
+
+  long front = scanAt(90);
+  Serial.println(front);
+
+  // PATH CLEAR → MOVE
+  if (front == -1 || front > OBSTACLE_LIMIT) {
+    moveForward();
+    return;
+  }
+
+  // OBSTACLE DETECTED
+  stopMotors();
+  delay(150);
+
+  long leftD = scanAt(150);
+  long rightD = scanAt(30);
+
+  Serial.print("L:");
+  Serial.print(leftD);
+  Serial.print(" R:");
+  Serial.println(rightD);
+
+  if (leftD > rightD && leftD > OBSTACLE_LIMIT) {
+    turnLeft();
+  }
+  else if (rightD > OBSTACLE_LIMIT) {
+    turnRight();
+  }
+  else {
+    turnRight();
+    turnRight();   // U turn
+  }
+}
